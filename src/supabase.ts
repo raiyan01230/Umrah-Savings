@@ -1,8 +1,16 @@
 import { createClient, SupabaseClient, User } from "@supabase/supabase-js";
-import { UserProfile, UserSettings, SavingsEntry } from "./types";
+import { UserProfile, UserSettings, SavingsEntry, PackingItem } from "./types";
 import defaultAvatar from "./assets/images/user_profile_pic_1783927457570.jpg";
 import { defaultIslamicQuotes, IslamicQuote } from "./data/quotesData";
-import { safeSetItem, safeGetItem, safeRemoveItem, compressImage } from "./utils/storage";
+import {
+  safeSetItem,
+  safeGetItem,
+  safeRemoveItem,
+  compressImage,
+  compressImageToBlob,
+  isValidHttpUrl,
+  isDataImageUrl
+} from "./utils/storage";
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "https://dnqeshylcqxpsetihsgg.supabase.co";
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || "";
@@ -22,6 +30,73 @@ const LOCAL_STORAGE_ENTRIES_KEY = "umrah_savings_entries_v2";
 const LOCAL_STORAGE_SETTINGS_KEY = "umrah_savings_settings_v2";
 const LOCAL_STORAGE_PROFILE_KEY = "umrah_savings_profile_v2";
 const LOCAL_STORAGE_USER_KEY = "umrah_savings_auth_user_v2";
+const LOCAL_STORAGE_PACKING_KEY = "umrah_savings_packing_v1";
+const AVATAR_BUCKET = "avatars";
+
+/**
+ * Resolves a profile photo by uploading gallery data URLs/files to Supabase Storage
+ * (`avatars/{userId}/avatar.jpg`) when configured & available, and gracefully falling back
+ * to a compact square-cropped JPEG data URL (stored in DB profiles table / local cache,
+ * never inside Auth JWT metadata).
+ */
+export async function uploadAvatarToStorage(
+  userId: string,
+  fileOrUrl?: File | string
+): Promise<string> {
+  if (!fileOrUrl) return defaultAvatar;
+
+  // If already a regular HTTP(S) URL (not a data URL or bundled asset path), keep it as-is
+  if (typeof fileOrUrl === "string" && isValidHttpUrl(fileOrUrl)) {
+    return fileOrUrl.trim();
+  }
+
+  // Convert File or data URL to a compact square-cropped JPEG data URL
+  const isFileOrData =
+    fileOrUrl instanceof File ||
+    (typeof fileOrUrl === "string" && isDataImageUrl(fileOrUrl));
+
+  if (!isFileOrData) {
+    return typeof fileOrUrl === "string" ? fileOrUrl : defaultAvatar;
+  }
+
+  const compressedDataUrl = await compressImage(fileOrUrl, 256, 256, 0.78);
+  const fallbackPhoto = compressedDataUrl || defaultAvatar;
+
+  if (!isSupabaseConfigured() || userId.startsWith("local_user_") || userId.startsWith("guest_user_")) {
+    return fallbackPhoto;
+  }
+
+  try {
+    const blob = await compressImageToBlob(fallbackPhoto, 256, 0.8);
+    if (!blob) return fallbackPhoto;
+
+    const filePath = `${userId}/avatar.jpg`;
+    const { error: uploadError } = await supabase.storage
+      .from(AVATAR_BUCKET)
+      .upload(filePath, blob, {
+        contentType: "image/jpeg",
+        upsert: true,
+        cacheControl: "3600",
+      });
+
+    if (uploadError) {
+      console.warn("Supabase Storage upload unavailable, using compressed DB/cache fallback:", uploadError.message);
+      return fallbackPhoto;
+    }
+
+    const { data: publicData } = supabase.storage
+      .from(AVATAR_BUCKET)
+      .getPublicUrl(filePath);
+
+    if (publicData?.publicUrl) {
+      return `${publicData.publicUrl}?t=${Date.now()}`;
+    }
+    return fallbackPhoto;
+  } catch (err) {
+    console.warn("Avatar Storage upload error, falling back gracefully:", err);
+    return fallbackPhoto;
+  }
+}
 
 /* =========================================================
    AUTH UTILITIES
@@ -72,6 +147,8 @@ export async function signUpUser(
   }
 
   try {
+    // Only send compact HTTP(S) URLs inside Auth metadata to keep JWT headers small
+    const authPhotoMeta = isValidHttpUrl(finalPhoto) ? finalPhoto : "";
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
@@ -79,23 +156,27 @@ export async function signUpUser(
         data: {
           displayName: displayName,
           display_name: displayName,
-          photoURL: finalPhoto,
-          photo_url: finalPhoto,
+          ...(authPhotoMeta ? { photo_url: authPhotoMeta } : {}),
         },
       },
     });
 
     if (error) throw error;
 
-    // Insert initial profile and settings
+    // Upload avatar to Supabase Storage (or keep compressed fallback) and persist profile
     if (data.user) {
+      const resolvedPhoto =
+        photoURL && isDataImageUrl(photoURL)
+          ? await uploadAvatarToStorage(data.user.id, finalPhoto)
+          : finalPhoto;
+
       // Save to local storage cache immediately
       safeSetItem(
         `${LOCAL_STORAGE_PROFILE_KEY}_${data.user.id}`,
         JSON.stringify({
           uid: data.user.id,
           displayName,
-          photoURL: finalPhoto,
+          photoURL: resolvedPhoto,
           email: data.user.email,
           createdAt: new Date().toISOString()
         })
@@ -106,10 +187,16 @@ export async function signUpUser(
           id: data.user.id,
           email: data.user.email,
           display_name: displayName,
-          photo_url: finalPhoto,
+          photo_url: resolvedPhoto,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         }, { onConflict: 'id' });
+
+        if (isValidHttpUrl(resolvedPhoto) && resolvedPhoto !== authPhotoMeta) {
+          await supabase.auth.updateUser({
+            data: { displayName, display_name: displayName, photo_url: resolvedPhoto },
+          });
+        }
 
         await supabase.from("user_settings").upsert({
           user_id: data.user.id,
@@ -146,13 +233,13 @@ export async function signInAsGuest(displayName: string = "Umrah Pilgrim") {
     created_at: new Date().toISOString(),
     email: "guest@umrahsavings.app",
   };
-  localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(guestUser));
+  safeSetItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(guestUser));
   return { data: { user: guestUser, session: null }, error: null };
 }
 
 export async function signInUser(email: string, password: string) {
   const getLocalUser = () => {
-    const raw = localStorage.getItem(LOCAL_STORAGE_USER_KEY);
+    const raw = safeGetItem(LOCAL_STORAGE_USER_KEY);
     if (raw) {
       try {
         const parsed = JSON.parse(raw);
@@ -167,7 +254,7 @@ export async function signInUser(email: string, password: string) {
       created_at: new Date().toISOString(),
       email: email,
     };
-    localStorage.setItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(mockUser));
+    safeSetItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(mockUser));
     return mockUser;
   };
 
@@ -199,7 +286,7 @@ export async function signInUser(email: string, password: string) {
 
 export async function signOutUser() {
   if (!isSupabaseConfigured()) {
-    localStorage.removeItem(LOCAL_STORAGE_USER_KEY);
+    safeRemoveItem(LOCAL_STORAGE_USER_KEY);
     return { error: null };
   }
   return await supabase.auth.signOut();
@@ -215,36 +302,43 @@ export async function resetPasswordForUser(email: string) {
 }
 
 export async function updateUserProfile(displayName: string, photoURL?: string) {
-  let finalPhoto = photoURL || defaultAvatar;
-  if (photoURL && photoURL.startsWith("data:image")) {
-    try {
-      finalPhoto = await compressImage(photoURL, 250, 250, 0.7);
-    } catch (e) {
-      console.warn("Compression failed in updateUserProfile:", e);
-    }
-  }
+  const safePhoto = photoURL && isValidHttpUrl(photoURL) ? photoURL.trim() : undefined;
 
   if (!isSupabaseConfigured()) {
     const raw = safeGetItem(LOCAL_STORAGE_USER_KEY);
     if (raw) {
-      const u = JSON.parse(raw);
-      u.user_metadata = { ...u.user_metadata, displayName, display_name: displayName, photoURL: finalPhoto, photo_url: finalPhoto };
-      safeSetItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(u));
+      try {
+        const u = JSON.parse(raw);
+        u.user_metadata = {
+          ...u.user_metadata,
+          displayName,
+          display_name: displayName,
+          ...(photoURL ? { photo_url: photoURL } : {}),
+        };
+        safeSetItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(u));
+      } catch (e) {}
     }
     return { data: {}, error: null };
   }
 
-  const { data, error } = await supabase.auth.updateUser({
-    data: {
-      displayName,
-      display_name: displayName,
-      photoURL: finalPhoto,
-      photo_url: finalPhoto,
-    },
-  });
-
-  if (error) throw error;
-  return { data, error: null };
+  try {
+    // Only persist clean HTTP(S) URLs in Auth metadata to avoid JWT size failures
+    const { data, error } = await supabase.auth.updateUser({
+      data: {
+        displayName,
+        display_name: displayName,
+        ...(safePhoto ? { photo_url: safePhoto } : { photo_url: "" }),
+      },
+    });
+    if (error) {
+      console.warn("Auth metadata update warning:", error.message);
+      return { data: {}, error: null };
+    }
+    return { data, error: null };
+  } catch (err) {
+    console.warn("Could not update Supabase Auth metadata:", err);
+    return { data: {}, error: null };
+  }
 }
 
 /* =========================================================
@@ -260,16 +354,16 @@ export async function getUserSettings(userId: string): Promise<UserSettings> {
     language: "en",
   };
 
+  let cached: Partial<UserSettings> = {};
+  const saved = safeGetItem(`${LOCAL_STORAGE_SETTINGS_KEY}_${userId}`);
+  if (saved) {
+    try {
+      cached = JSON.parse(saved);
+    } catch (e) {}
+  }
+
   if (!isSupabaseConfigured()) {
-    const saved = localStorage.getItem(`${LOCAL_STORAGE_SETTINGS_KEY}_${userId}`);
-    if (saved) {
-      try {
-        return { ...defaultSettings, ...JSON.parse(saved) };
-      } catch (e) {
-        return defaultSettings;
-      }
-    }
-    return defaultSettings;
+    return { ...defaultSettings, ...cached };
   }
 
   try {
@@ -280,18 +374,21 @@ export async function getUserSettings(userId: string): Promise<UserSettings> {
       .maybeSingle();
 
     if (error || !data) {
-      return defaultSettings;
+      return { ...defaultSettings, ...cached };
     }
 
     return {
-      goalAmount: Number(data.goal_amount) || 160000,
-      currency: data.currency || "BDT",
-      theme: (data.theme as 'light' | 'dark') || "light",
-      language: (data.language as 'en' | 'bn') || "en",
+      goalAmount: Number(data.goal_amount) || cached.goalAmount || 160000,
+      currency: data.currency || cached.currency || "BDT",
+      theme: (data.theme as 'light' | 'dark') || cached.theme || "light",
+      language: (data.language as 'en' | 'bn') || cached.language || "en",
+      targetDate: data.target_date ?? cached.targetDate ?? "",
+      estimatorBreakdown: data.estimator_breakdown ?? cached.estimatorBreakdown,
+      customRates: data.custom_rates ?? cached.customRates,
     };
   } catch (err) {
-    console.warn("Error getting user settings from Supabase, falling back to defaults:", err);
-    return defaultSettings;
+    console.warn("Error getting user settings from Supabase, falling back to cache/defaults:", err);
+    return { ...defaultSettings, ...cached };
   }
 }
 
@@ -302,14 +399,29 @@ export async function saveUserSettings(userId: string, settings: UserSettings): 
   if (!isSupabaseConfigured()) return;
 
   try {
-    await supabase.from("user_settings").upsert({
+    const { error } = await supabase.from("user_settings").upsert({
       user_id: userId,
       goal_amount: settings.goalAmount,
       currency: settings.currency,
       theme: settings.theme,
       language: settings.language,
+      target_date: settings.targetDate || null,
+      estimator_breakdown: settings.estimatorBreakdown || null,
+      custom_rates: settings.customRates || null,
       updated_at: new Date().toISOString(),
     }, { onConflict: 'user_id' });
+
+    // Graceful fallback if deployed DB table hasn't added the new optional columns yet
+    if (error) {
+      await supabase.from("user_settings").upsert({
+        user_id: userId,
+        goal_amount: settings.goalAmount,
+        currency: settings.currency,
+        theme: settings.theme,
+        language: settings.language,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'user_id' });
+    }
   } catch (err) {
     console.warn("Could not save settings to Supabase table:", err);
   }
@@ -381,63 +493,55 @@ export async function getUserProfile(
 export async function saveUserProfile(
   userId: string, 
   profile: { displayName: string; photoURL: string; email?: string }
-): Promise<void> {
-  let compressedPhoto = profile.photoURL || defaultAvatar;
-  if (profile.photoURL && profile.photoURL.startsWith("data:image")) {
-    try {
-      compressedPhoto = await compressImage(profile.photoURL, 250, 250, 0.7);
-    } catch (e) {
-      console.warn("Failed compressing image in saveUserProfile:", e);
-    }
-  }
+): Promise<string> {
+  // Resolve avatar cleanly: upload gallery data URLs to Supabase Storage when available,
+  // or fall back to a compact square-cropped JPEG data URL (never bloating Auth JWT metadata).
+  const finalPhoto = profile.photoURL
+    ? await uploadAvatarToStorage(userId, profile.photoURL)
+    : defaultAvatar;
 
   const finalProfile = {
-    ...profile,
-    photoURL: compressedPhoto,
+    displayName: profile.displayName,
+    email: profile.email || "",
+    photoURL: finalPhoto,
     uid: userId,
     createdAt: new Date().toISOString()
   };
 
-  // Always update local cache for smooth instant UI response
+  // Update local cache for instant UI response across reloads
   safeSetItem(
     `${LOCAL_STORAGE_PROFILE_KEY}_${userId}`,
     JSON.stringify(finalProfile)
   );
 
-  // Update local mock user if applicable
+  // Update local fallback user record if applicable
   const rawLocalUser = safeGetItem(LOCAL_STORAGE_USER_KEY);
   if (rawLocalUser) {
     try {
       const u = JSON.parse(rawLocalUser);
-      u.user_metadata = { 
-        ...u.user_metadata, 
-        displayName: profile.displayName, 
-        display_name: profile.displayName, 
-        photoURL: compressedPhoto, 
-        photo_url: compressedPhoto 
-      };
-      safeSetItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(u));
+      if (u.id === userId) {
+        u.user_metadata = { 
+          ...u.user_metadata, 
+          displayName: profile.displayName, 
+          display_name: profile.displayName, 
+          photo_url: finalPhoto 
+        };
+        safeSetItem(LOCAL_STORAGE_USER_KEY, JSON.stringify(u));
+      }
     } catch (e) {}
   }
 
-  if (!isSupabaseConfigured()) return;
+  if (!isSupabaseConfigured()) return finalPhoto;
 
   try {
-    // 1. Update Supabase Auth metadata
-    await supabase.auth.updateUser({
-      data: {
-        displayName: profile.displayName,
-        display_name: profile.displayName,
-        photoURL: compressedPhoto,
-        photo_url: compressedPhoto,
-      },
-    });
+    // 1. Update Auth metadata only with clean HTTP(S) URLs (no base64 bloat)
+    await updateUserProfile(profile.displayName, isValidHttpUrl(finalPhoto) ? finalPhoto : undefined);
 
-    // 2. Upsert into database profiles table
+    // 2. Upsert into database profiles table (accepts either public Storage URL or compact data URL fallback)
     const { error } = await supabase.from("profiles").upsert({
       id: userId,
       display_name: profile.displayName,
-      photo_url: compressedPhoto,
+      photo_url: finalPhoto,
       email: profile.email,
       updated_at: new Date().toISOString(),
     }, { onConflict: 'id' });
@@ -448,6 +552,8 @@ export async function saveUserProfile(
   } catch (err) {
     console.warn("Could not save profile to Supabase table:", err);
   }
+
+  return finalPhoto;
 }
 
 // 3. Savings Entries
@@ -674,4 +780,133 @@ export async function getQuotes(): Promise<IslamicQuote[]> {
   } catch (err) {
     return defaultIslamicQuotes;
   }
+}
+
+// 5. Packing Checklist Items
+export async function getPackingItems(userId: string): Promise<PackingItem[] | null> {
+  const saved = safeGetItem(`${LOCAL_STORAGE_PACKING_KEY}_${userId}`);
+  let cached: PackingItem[] | null = null;
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) cached = parsed;
+    } catch (e) {}
+  }
+
+  if (!isSupabaseConfigured()) {
+    return cached;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("packing_items")
+      .select("*")
+      .eq("user_id", userId);
+
+    if (error || !data || data.length === 0) {
+      return cached;
+    }
+
+    const mapped: PackingItem[] = data.map((item: any) => ({
+      id: item.id,
+      category: item.category,
+      labelEn: item.label_en,
+      labelBn: item.label_bn,
+      checked: Boolean(item.checked),
+      isCustom: Boolean(item.is_custom),
+    }));
+    safeSetItem(`${LOCAL_STORAGE_PACKING_KEY}_${userId}`, JSON.stringify(mapped));
+    return mapped;
+  } catch (err) {
+    console.warn("Could not load packing items from Supabase:", err);
+    return cached;
+  }
+}
+
+export async function savePackingItems(userId: string, items: PackingItem[]): Promise<void> {
+  safeSetItem(`${LOCAL_STORAGE_PACKING_KEY}_${userId}`, JSON.stringify(items));
+
+  if (!isSupabaseConfigured()) return;
+
+  try {
+    const rows = items.map((item) => ({
+      id: item.id,
+      user_id: userId,
+      category: item.category,
+      label_en: item.labelEn,
+      label_bn: item.labelBn,
+      checked: item.checked,
+      is_custom: Boolean(item.isCustom),
+      updated_at: new Date().toISOString(),
+    }));
+    await supabase.from("packing_items").upsert(rows, { onConflict: "user_id,id" });
+  } catch (err) {
+    console.warn("Could not sync packing items to Supabase:", err);
+  }
+}
+
+export async function deletePackingItemRemote(userId: string, itemId: string): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  try {
+    await supabase.from("packing_items").delete().eq("user_id", userId).eq("id", itemId);
+  } catch (err) {
+    console.warn("Could not delete packing item from Supabase:", err);
+  }
+}
+
+// 6. JSON Backup Restore Helper
+export async function restoreSavingsEntries(userId: string, importedEntries: SavingsEntry[]): Promise<SavingsEntry[]> {
+  const existing = await getSavingsEntries(userId);
+  const mergedMap = new Map<string, SavingsEntry>();
+
+  for (const e of existing) {
+    if (e.id) mergedMap.set(e.id, e);
+  }
+
+  for (const raw of importedEntries) {
+    if (!raw || !raw.date) continue;
+    const dailyMoney = Number(raw.dailyMoney) || 0;
+    const extraMoney = Number(raw.extraMoney) || 0;
+    const expense = Number(raw.expense) || 0;
+    const id = raw.id || `entry_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    mergedMap.set(id, {
+      id,
+      date: String(raw.date),
+      day: String(raw.day || ""),
+      dailyMoney,
+      extraMoney,
+      source: String(raw.source || "Other"),
+      expense,
+      todaySavings: (dailyMoney + extraMoney) - expense,
+      notes: String(raw.notes || ""),
+      createdAt: raw.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const merged = Array.from(mergedMap.values()).sort((a, b) => b.date.localeCompare(a.date));
+  safeSetItem(`${LOCAL_STORAGE_ENTRIES_KEY}_${userId}`, JSON.stringify(merged));
+
+  if (isSupabaseConfigured() && merged.length > 0) {
+    try {
+      const payload = merged.map((e) => ({
+        id: e.id,
+        user_id: userId,
+        date: e.date,
+        day: e.day,
+        daily_money: e.dailyMoney,
+        extra_money: e.extraMoney,
+        source: e.source,
+        expense: e.expense,
+        today_savings: e.todaySavings,
+        notes: e.notes,
+        updated_at: new Date().toISOString(),
+      }));
+      await supabase.from("savings_entries").upsert(payload, { onConflict: "id" });
+    } catch (err) {
+      console.warn("Could not batch upsert restored entries to Supabase:", err);
+    }
+  }
+
+  return merged;
 }

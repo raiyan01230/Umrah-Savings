@@ -62,14 +62,27 @@ export default function AuthView({ onNotify, lang }: AuthViewProps) {
     if (!file) return;
 
     try {
-      const compressed = await compressImage(file, 250, 250, 0.7);
+      const compressed = await compressImage(file, 256, 256, 0.78);
+      if (!compressed) {
+        onNotify(
+          lang === 'bn' ? "এই ছবিটি পড়া যায়নি। অনুগ্রহ করে JPG বা PNG ছবি দিন।" : "Could not read this image. Please try a JPG or PNG photo.",
+          "error"
+        );
+        return;
+      }
       setPhotoURL(compressed);
       onNotify(
-        lang === 'bn' ? "গ্যালারি থেকে ছবি প্রসেস করা হয়েছে!" : "Photo selected from gallery!", 
+        lang === 'bn' ? "গ্যালারি থেকে ছবি নির্বাচন করা হয়েছে!" : "Photo selected from gallery!", 
         "success"
       );
     } catch (err) {
       console.warn("Error compressing selected image:", err);
+      onNotify(
+        lang === 'bn' ? "ছবি প্রসেস করা যায়নি। আবার চেষ্টা করুন।" : "Failed to process image. Please try another photo.",
+        "error"
+      );
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -364,34 +377,55 @@ export default function AuthView({ onNotify, lang }: AuthViewProps) {
                   <div className="relative flex-shrink-0">
                     <img
                       src={photoURL || defaultAvatar}
-                      alt="Avatar Preview"
-                      className="w-12 h-12 rounded-full object-cover border-2 border-amber-400 shadow"
+                      alt={displayName || (lang === 'bn' ? "প্রোফাইল ছবি" : "Profile picture")}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (target.src !== defaultAvatar) target.src = defaultAvatar;
+                      }}
+                      className="w-14 h-14 rounded-full object-cover border-2 border-amber-400 shadow bg-emerald-950"
                     />
                   </div>
 
                   <div className="flex-1 space-y-2">
-                    <input
-                      type="file"
-                      accept="image/*"
-                      id="auth-gallery-input"
-                      className="hidden"
-                      onChange={handleImageFileUpload}
-                    />
-                    <label
-                      htmlFor="auth-gallery-input"
-                      className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg shadow transition-colors"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      {lang === 'bn' ? "গ্যালারি থেকে নির্বাচন করুন" : "Choose from Gallery"}
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        id="auth-gallery-input"
+                        className="hidden"
+                        onChange={handleImageFileUpload}
+                      />
+                      <label
+                        htmlFor="auth-gallery-input"
+                        className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg shadow transition-colors whitespace-nowrap"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {lang === 'bn' ? "গ্যালারি থেকে নির্বাচন" : "Choose from Gallery"}
+                      </label>
+                      {photoURL && (
+                        <button
+                          type="button"
+                          onClick={() => setPhotoURL("")}
+                          className="text-xs text-rose-300 hover:text-rose-200 underline whitespace-nowrap"
+                        >
+                          {lang === 'bn' ? "মুছুন" : "Remove"}
+                        </button>
+                      )}
+                    </div>
 
                     <div className="relative">
                       <input
-                        type="url"
+                        type="text"
+                        inputMode="url"
                         value={photoURL.startsWith("data:image") ? "" : photoURL}
                         onChange={(e) => setPhotoURL(e.target.value)}
                         className="appearance-none rounded-lg relative block w-full px-2.5 py-1.5 border border-white/10 bg-black/20 placeholder-gray-400 text-white focus:outline-none text-xs"
-                        placeholder={lang === 'bn' ? "বা ছবি ইউআরএল লিংক দিন" : "or paste Image URL link"}
+                        placeholder={
+                          photoURL.startsWith("data:image")
+                            ? (lang === 'bn' ? "গ্যালারি ছবি নির্বাচিত হয়েছে" : "Gallery photo ready")
+                            : (lang === 'bn' ? "বা ছবি ইউআরএল লিংক দিন" : "or paste image URL (https://...)")
+                        }
                       />
                     </div>
                   </div>

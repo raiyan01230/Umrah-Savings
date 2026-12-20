@@ -6,16 +6,20 @@ import {
   saveUserSettings,
   getUserProfile,
   saveUserProfile,
-  updateUserProfile,
   getSavingsEntries,
   addSavingsEntry,
   editSavingsEntry,
   removeSavingsEntry,
   getQuotes,
+  getPackingItems,
+  savePackingItems,
+  deletePackingItemRemote,
+  restoreSavingsEntries,
 } from "./supabase";
 import { translations } from "./utils/translations";
 import defaultAvatar from "./assets/images/user_profile_pic_1783927457570.jpg";
 import { defaultIslamicQuotes, IslamicQuote } from "./data/quotesData";
+import { DEFAULT_PACKING_ITEMS } from "./data/umrahData";
 import { safeGetItem } from "./utils/storage";
 
 // Components
@@ -27,12 +31,13 @@ import ReportsTab from "./components/ReportsTab";
 import ExtraMoneyTab from "./components/ExtraMoneyTab";
 import ExpenseTab from "./components/ExpenseTab";
 import ChartsView from "./components/ChartsView";
+import UmrahGuideTab from "./components/UmrahGuideTab";
 import SettingsTab from "./components/SettingsTab";
 import ToastContainer, { ToastMessage } from "./components/Toast";
 import PrintPreviewModal from "./components/PrintPreviewModal";
 
 // Types
-import { UserProfile, UserSettings, SavingsEntry, DashboardStats } from "./types";
+import { UserProfile, UserSettings, SavingsEntry, DashboardStats, PackingItem, StreakStats } from "./types";
 
 export default function App() {
   const [user, setUser] = useState<any>(null);
@@ -49,6 +54,7 @@ export default function App() {
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [entries, setEntries] = useState<SavingsEntry[]>([]);
+  const [packingItems, setPackingItems] = useState<PackingItem[]>(DEFAULT_PACKING_ITEMS);
   const [quotes, setQuotes] = useState<IslamicQuote[]>(defaultIslamicQuotes);
 
   // Notifications State
@@ -193,6 +199,14 @@ export default function App() {
         // Load Entries
         const e = await getSavingsEntries(userId);
         setEntries(e);
+
+        // Load Packing Checklist
+        const items = await getPackingItems(userId);
+        if (items && items.length > 0) {
+          setPackingItems(items);
+        } else {
+          setPackingItems(DEFAULT_PACKING_ITEMS);
+        }
       } catch (err) {
         console.warn("Error loading user data from Supabase:", err);
       }
@@ -317,6 +331,67 @@ export default function App() {
       isFirstLoad.current = false;
     }
 
+    // Departure countdown & required daily savings
+    let daysUntilDeparture: number | null = null;
+    let requiredDailySavings: number | null = null;
+    if (settings.targetDate) {
+      const todayMidnight = new Date();
+      todayMidnight.setHours(0, 0, 0, 0);
+      const targetMidnight = new Date(`${settings.targetDate}T00:00:00`);
+      if (!isNaN(targetMidnight.getTime())) {
+        daysUntilDeparture = Math.ceil((targetMidnight.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24));
+        if (daysUntilDeparture > 0 && remaining > 0) {
+          requiredDailySavings = remaining / daysUntilDeparture;
+        }
+      }
+    }
+
+    // Calculate saving streaks from unique logged entry dates
+    const uniqueDates = Array.from<string>(
+      new Set(entries.map((entry) => entry.date).filter((d): d is string => Boolean(d)))
+    ).sort((a, b) => a.localeCompare(b));
+
+    let longestStreak = 0;
+    let run = 0;
+    let prevMs: number | null = null;
+    for (const dateStr of uniqueDates) {
+      const ms = new Date(`${dateStr}T00:00:00`).getTime();
+      if (isNaN(ms)) continue;
+      if (prevMs !== null && Math.round((ms - prevMs) / 86400000) === 1) {
+        run += 1;
+      } else {
+        run = 1;
+      }
+      if (run > longestStreak) longestStreak = run;
+      prevMs = ms;
+    }
+
+    const todayLocal = new Date();
+    const toYmd = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const todayYmd = toYmd(todayLocal);
+    const yesterday = new Date(todayLocal);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayYmd = toYmd(yesterday);
+    const dateSet = new Set(uniqueDates);
+    const savedToday = dateSet.has(todayYmd);
+
+    let currentStreak = 0;
+    if (savedToday || dateSet.has(yesterdayYmd)) {
+      const cursor = new Date(savedToday ? todayLocal : yesterday);
+      while (dateSet.has(toYmd(cursor))) {
+        currentStreak += 1;
+        cursor.setDate(cursor.getDate() - 1);
+      }
+    }
+
+    const streaks: StreakStats = {
+      currentStreak,
+      longestStreak,
+      activeDays: uniqueDates.length,
+      savedToday,
+    };
+
     return {
       goalAmount: goal,
       currentSavings: current,
@@ -327,9 +402,12 @@ export default function App() {
       totalExtraMoney: totalExtra,
       averageDailySavings: avgDaily,
       averageMonthlySavings: avgMonthly,
-      estimatedCompletionDate: estCompDate
+      estimatedCompletionDate: estCompDate,
+      daysUntilDeparture,
+      requiredDailySavings,
+      streaks
     };
-  }, [entries, settings.goalAmount, settings.language]);
+  }, [entries, settings.goalAmount, settings.language, settings.targetDate]);
 
   // 1. SAVE NEW ENTRY TO SUPABASE
   const handleSaveEntry = async (entry: {
@@ -419,19 +497,18 @@ export default function App() {
     }
   };
 
-  // 5. UPDATE USER PROFILE DETAILS
+  // 5. UPDATE USER PROFILE DETAILS (Uploads avatar cleanly to Supabase Storage with DB/cache fallback)
   const handleSaveProfile = async (displayName: string, photoURL: string) => {
     if (!user) return;
     const userId = user.id || user.uid;
     try {
-      await updateUserProfile(displayName, photoURL);
-      await saveUserProfile(userId, { displayName, photoURL, email: user.email });
+      const resolvedPhoto = await saveUserProfile(userId, { displayName, photoURL, email: user.email });
 
-      setProfile((prev) => prev ? ({ ...prev, displayName, photoURL }) : {
+      setProfile((prev) => prev ? ({ ...prev, displayName, photoURL: resolvedPhoto }) : {
         uid: userId,
         email: user.email || "",
         displayName,
-        photoURL,
+        photoURL: resolvedPhoto,
         createdAt: new Date().toISOString()
       });
 
@@ -442,6 +519,91 @@ export default function App() {
     } catch (err: any) {
       console.error(err);
       addToast(err.message || "Failed to update profile.", 'error');
+    }
+  };
+
+  // 6. PACKING CHECKLIST HANDLERS
+  const handleSavePackingItems = async (nextItems: PackingItem[]) => {
+    setPackingItems(nextItems);
+    if (!user) return;
+    const userId = user.id || user.uid;
+    await savePackingItems(userId, nextItems);
+  };
+
+  const handleDeletePackingItem = async (itemId: string) => {
+    const nextItems = packingItems.filter((item) => item.id !== itemId);
+    setPackingItems(nextItems);
+    if (!user) return;
+    const userId = user.id || user.uid;
+    await savePackingItems(userId, nextItems);
+    await deletePackingItemRemote(userId, itemId);
+  };
+
+  // 7. JSON BACKUP EXPORT & RESTORE
+  const handleExportBackup = () => {
+    const payload = {
+      app: "Umrah Savings Tracker",
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      settings,
+      entries,
+      packingItems,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `umrah_savings_backup_${new Date().toISOString().split("T")[0]}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    addToast(
+      settings.language === 'bn' ? "ব্যাকআপ ফাইল ডাউনলোড হয়েছে!" : "JSON backup downloaded!",
+      'success'
+    );
+  };
+
+  const handleImportBackup = async (file: File) => {
+    if (!user) return;
+    const userId = user.id || user.uid;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || (!Array.isArray(parsed.entries) && !parsed.settings && !Array.isArray(parsed.packingItems))) {
+        throw new Error(
+          settings.language === 'bn'
+            ? "সঠিক ব্যাকআপ ফাইল নয়।"
+            : "Invalid backup file format."
+        );
+      }
+
+      if (Array.isArray(parsed.entries)) {
+        const merged = await restoreSavingsEntries(userId, parsed.entries);
+        setEntries(merged);
+      }
+      if (parsed.settings && typeof parsed.settings === "object") {
+        const mergedSettings: UserSettings = { ...settings, ...parsed.settings };
+        setSettings(mergedSettings);
+        await saveUserSettings(userId, mergedSettings);
+      }
+      if (Array.isArray(parsed.packingItems)) {
+        setPackingItems(parsed.packingItems);
+        await savePackingItems(userId, parsed.packingItems);
+      }
+
+      addToast(
+        settings.language === 'bn'
+          ? "ব্যাকআপ সফলভাবে পুনরুদ্ধার করা হয়েছে!"
+          : "Backup restored successfully!",
+        'success'
+      );
+    } catch (err: any) {
+      console.error("Backup import failed:", err);
+      addToast(
+        err?.message || (settings.language === 'bn' ? "ব্যাকআপ ফাইল পড়া যায়নি।" : "Could not restore backup file."),
+        'error'
+      );
     }
   };
 
@@ -527,6 +689,7 @@ export default function App() {
                 lang={settings.language}
                 setTab={setTab}
                 userName={profile?.displayName || user.user_metadata?.displayName || user.displayName || ""}
+                targetDate={settings.targetDate}
                 quotes={quotes}
                 onTriggerPrintCertificate={(certificateData) => {
                   setPrintConfig({
@@ -558,6 +721,8 @@ export default function App() {
               lang={settings.language}
               onDeleteEntry={handleDeleteEntry}
               onEditEntry={handleEditEntry}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
               onTriggerPrintReport={(reportData) => {
                 setPrintConfig({
                   type: "report",
@@ -579,6 +744,20 @@ export default function App() {
             <ExpenseTab
               entries={entries}
               currency={settings.currency}
+              lang={settings.language}
+            />
+          )}
+
+          {currentTab === "umrahGuide" && (
+            <UmrahGuideTab
+              userId={user.id || user.uid}
+              settings={settings}
+              currentSavings={stats.currentSavings}
+              packingItems={packingItems}
+              onSavePackingItems={handleSavePackingItems}
+              onDeletePackingItem={handleDeletePackingItem}
+              onUpdateSettings={handleSaveSettings}
+              onNotify={(text, type) => addToast(text, type || "success")}
               lang={settings.language}
             />
           )}

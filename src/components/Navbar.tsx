@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Compass, Menu, X, LayoutDashboard, FileSpreadsheet, PlusCircle, DollarSign, Wallet, Settings, LogOut, Sun, Moon, Languages } from "lucide-react";
+import { Compass, Menu, X, LayoutDashboard, FileSpreadsheet, PlusCircle, DollarSign, Wallet, Settings, LogOut, Sun, Moon, Languages, BookOpen } from "lucide-react";
 import { translations } from "../utils/translations";
 import defaultAvatar from "../assets/images/user_profile_pic_1783927457570.jpg";
 
@@ -45,6 +45,7 @@ export default function Navbar({
     { id: "reports", label: t.reports, icon: FileSpreadsheet },
     { id: "extraMoney", label: t.extraMoney, icon: DollarSign },
     { id: "expenses", label: t.expenses, icon: Wallet },
+    { id: "umrahGuide", label: t.umrahGuide, icon: BookOpen },
     { id: "settings", label: t.settings, icon: Settings },
   ];
 
@@ -114,8 +115,13 @@ export default function Navbar({
               <div className="flex items-center gap-2 border-l border-emerald-800 pl-4">
                 <img
                   src={userPhotoURL}
-                  alt="Profile"
-                  className="w-8 h-8 rounded-full border-2 border-amber-400 object-cover shadow-inner"
+                  alt={userDisplayName}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const target = e.currentTarget;
+                    if (target.src !== defaultAvatar) target.src = defaultAvatar;
+                  }}
+                  className="w-8 h-8 rounded-full border-2 border-amber-400 object-cover shadow-inner bg-emerald-950"
                 />
                 <div className="hidden md:block text-left">
                   <p className="text-xs font-semibold text-white max-w-[120px] truncate">
@@ -192,8 +198,13 @@ export default function Navbar({
                 <div className="flex items-center gap-3">
                   <img
                     src={userPhotoURL}
-                    alt="Profile"
-                    className="w-10 h-10 rounded-full border-2 border-amber-400 object-cover"
+                    alt={userDisplayName}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      if (target.src !== defaultAvatar) target.src = defaultAvatar;
+                    }}
+                    className="w-10 h-10 rounded-full border-2 border-amber-400 object-cover bg-emerald-950"
                   />
                   <div>
                     <p className="text-sm font-bold text-white">

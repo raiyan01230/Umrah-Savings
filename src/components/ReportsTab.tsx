@@ -15,7 +15,9 @@ import {
   Pencil,
   X,
   Plus,
-  DollarSign
+  DollarSign,
+  Upload,
+  FileJson
 } from "lucide-react";
 import { formatCurrency, formatNumber, downloadCSV, getDayName } from "../utils/helpers";
 import { translations } from "../utils/translations";
@@ -36,6 +38,8 @@ interface ReportsTabProps {
     notes: string;
   }) => Promise<void>;
   onTriggerPrintReport?: (data: { title: string; headers: string[]; rows: string[][] }) => void;
+  onExportBackup?: () => void;
+  onImportBackup?: (file: File) => Promise<void>;
 }
 
 export default function ReportsTab({
@@ -44,7 +48,9 @@ export default function ReportsTab({
   lang,
   onDeleteEntry,
   onEditEntry,
-  onTriggerPrintReport
+  onTriggerPrintReport,
+  onExportBackup,
+  onImportBackup
 }: ReportsTabProps) {
   const t = translations[lang];
 
@@ -315,18 +321,53 @@ export default function ReportsTab({
           </button>
         </div>
 
-        {/* Export Buttons */}
-        <div className="flex items-center gap-2">
+        {/* Export & Backup Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleExportCSV}
-            className="flex items-center gap-1.5 px-3.5 py-2 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 text-gray-700 dark:text-gray-300 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            {lang === 'bn' ? 'এক্সেল / CSV' : 'CSV'}
+            {lang === 'bn' ? 'CSV' : 'CSV'}
           </button>
+          {onExportBackup && (
+            <button
+              onClick={onExportBackup}
+              className="flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors whitespace-nowrap"
+              title={lang === 'bn' ? 'সম্পূর্ণ ব্যাকআপ ডাউনলোড করুন' : 'Download full JSON backup'}
+            >
+              <FileJson className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'ব্যাকআপ' : 'Backup'}
+            </button>
+          )}
+          {onImportBackup && (
+            <>
+              <input
+                type="file"
+                accept=".json,application/json"
+                id="reports-restore-json-input"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    await onImportBackup(file);
+                  }
+                  e.target.value = "";
+                }}
+              />
+              <label
+                htmlFor="reports-restore-json-input"
+                className="cursor-pointer flex items-center gap-1.5 px-3 py-2 border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 rounded-xl text-xs font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-800 dark:text-amber-300 transition-colors whitespace-nowrap"
+                title={lang === 'bn' ? 'JSON ব্যাকআপ ফাইল থেকে পুনরুদ্ধার করুন' : 'Restore from JSON backup file'}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'রিস্টোর' : 'Restore'}
+              </label>
+            </>
+          )}
           <button
             onClick={handlePrint}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600/10 hover:bg-emerald-600/15 border border-emerald-600/20 text-emerald-700 dark:text-emerald-400 rounded-xl text-xs font-semibold transition-colors"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600/10 hover:bg-emerald-600/15 border border-emerald-600/20 text-emerald-700 dark:text-emerald-400 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5" />
             {lang === 'bn' ? 'পিডিএফ প্রিন্ট' : 'PDF / Print'}

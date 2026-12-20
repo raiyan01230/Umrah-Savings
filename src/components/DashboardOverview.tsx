@@ -13,7 +13,10 @@ import {
   ChevronRight,
   ChevronLeft,
   Shuffle,
-  Printer
+  Printer,
+  Flame,
+  Award,
+  CalendarClock
 } from "lucide-react";
 import { formatCurrency, formatNumber } from "../utils/helpers";
 import { translations } from "../utils/translations";
@@ -27,6 +30,7 @@ interface DashboardOverviewProps {
   lang: 'en' | 'bn';
   setTab: (tab: string) => void;
   userName?: string;
+  targetDate?: string;
   quotes?: IslamicQuote[];
   onTriggerPrintCertificate?: (data: {
     userName: string;
@@ -44,6 +48,7 @@ export default function DashboardOverview({
   lang,
   setTab,
   userName,
+  targetDate,
   quotes,
   onTriggerPrintCertificate
 }: DashboardOverviewProps) {
@@ -420,6 +425,123 @@ export default function DashboardOverview({
                 </span>
               </div>
             </div>
+          </div>
+        </motion.div>
+      </div>
+
+      {/* Departure Countdown & Savings Streak Row */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Target Departure Countdown */}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-3xl shadow-sm flex items-center justify-between gap-4"
+        >
+          <div className="space-y-1.5 min-w-0">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <CalendarClock className="w-4 h-4 text-amber-500 flex-shrink-0" />
+              {lang === 'bn' ? 'যাত্রার কাউন্টডাউন' : 'Departure Countdown'}
+            </p>
+            {targetDate && stats.daysUntilDeparture !== null && stats.daysUntilDeparture !== undefined ? (
+              <>
+                <h4 className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                  {stats.daysUntilDeparture > 0
+                    ? (lang === 'bn'
+                        ? `${formatNumber(stats.daysUntilDeparture, lang)} দিন বাকি`
+                        : `${stats.daysUntilDeparture} days left`)
+                    : stats.daysUntilDeparture === 0
+                      ? (lang === 'bn' ? 'আজই যাত্রার দিন!' : 'Departure Day!')
+                      : (lang === 'bn' ? 'তারিখ পার হয়েছে' : 'Target date passed')}
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {stats.requiredDailySavings && stats.requiredDailySavings > 0
+                    ? (lang === 'bn'
+                        ? `লক্ষ্যে পৌঁছাতে দৈনিক প্রয়োজন: ${formatCurrency(stats.requiredDailySavings, currency, lang)}`
+                        : `Daily savings needed: ${formatCurrency(stats.requiredDailySavings, currency, lang)}/day`)
+                    : (lang === 'bn'
+                        ? `নির্ধারিত তারিখ: ${targetDate}`
+                        : `Target date: ${targetDate}`)}
+                </p>
+              </>
+            ) : (
+              <>
+                <h4 className="text-lg font-bold text-slate-900 dark:text-white">
+                  {lang === 'bn' ? 'তারিখ এখনো সেট করা হয়নি' : 'No departure date set'}
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {lang === 'bn'
+                    ? 'দৈনিক সঞ্চয়ের লক্ষ্য জানতে সেটিংস থেকে তারিখ নির্ধারণ করুন।'
+                    : 'Set your planned date to see required daily savings.'}
+                </p>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab("settings")}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+          >
+            {targetDate
+              ? (lang === 'bn' ? 'পরিবর্তন' : 'Edit Date')
+              : (lang === 'bn' ? 'তারিখ সেট করুন' : 'Set Date')}
+          </button>
+        </motion.div>
+
+        {/* Savings Streaks & Milestones */}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.05 }}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-3xl shadow-sm flex flex-col justify-between gap-3"
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                {lang === 'bn' ? 'ধারাবাহিক সঞ্চয় স্ট্রিক' : 'Savings Streak'}
+              </p>
+              <h4 className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                {formatNumber(stats.streaks?.currentStreak || 0, lang)}{" "}
+                {lang === 'bn' ? 'দিন' : (stats.streaks?.currentStreak === 1 ? 'day' : 'days')}
+              </h4>
+            </div>
+            <div className="text-right text-xs text-slate-500 dark:text-slate-400 tabular-nums space-y-1">
+              <p>
+                {lang === 'bn' ? 'সেরা স্ট্রিক:' : 'Best:'}{" "}
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {formatNumber(stats.streaks?.longestStreak || 0, lang)} {lang === 'bn' ? 'দিন' : 'd'}
+                </span>
+              </p>
+              <p>
+                {lang === 'bn' ? 'সক্রিয় দিন:' : 'Active days:'}{" "}
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {formatNumber(stats.streaks?.activeDays || 0, lang)}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+            <Award className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+            {[
+              { ok: (stats.streaks?.activeDays || 0) >= 1, en: "First Step", bn: "প্রথম ধাপ" },
+              { ok: (stats.streaks?.longestStreak || 0) >= 7, en: "7-Day Habit", bn: "৭ দিনের অভ্যাস" },
+              { ok: stats.progressPercentage >= 25, en: "25% Goal", bn: "২৫% লক্ষ্য" },
+              { ok: stats.progressPercentage >= 50, en: "Halfway", bn: "অর্ধেক সম্পন্ন" },
+              { ok: stats.progressPercentage >= 100, en: "Ready for Umrah", bn: "ওমরাহ প্রস্তুত" },
+            ].map((b, i, arr) => (
+              <span
+                key={b.en}
+                className={
+                  b.ok
+                    ? "font-semibold text-emerald-700 dark:text-emerald-400"
+                    : "opacity-45"
+                }
+              >
+                {lang === 'bn' ? b.bn : b.en}
+                {i < arr.length - 1 ? " ·" : ""}
+              </span>
+            ))}
           </div>
         </motion.div>
       </div>
